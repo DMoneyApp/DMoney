@@ -28,15 +28,35 @@ self.addEventListener('activate', function (event) {
 });
 
 self.addEventListener('fetch', function (event) {
+  // Always check the network first for page navigations so production UI updates
+  // (including new backup controls) are not hidden behind an older cached index.
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request).then(function (response) {
+        if (response && response.status === 200) {
+          var copy = response.clone();
+          caches.open(CACHE_NAME).then(function (cache) {
+            cache.put('./index.html', copy);
+          });
+        }
+        return response;
+      }).catch(function () {
+        return caches.match('./index.html');
+      })
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then(function (cached) {
       return cached || fetch(event.request).then(function (response) {
-        return caches.open(CACHE_NAME).then(function (cache) {
-          if (event.request.method === 'GET' && response.status === 200) {
+        if (event.request.method === 'GET' && response.status === 200) {
+          return caches.open(CACHE_NAME).then(function (cache) {
             cache.put(event.request, response.clone());
-          }
-          return response;
-        });
+            return response;
+          });
+        }
+        return response;
       }).catch(function () {
         return cached;
       });
