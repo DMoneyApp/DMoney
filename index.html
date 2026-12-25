@@ -824,9 +824,13 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         profiles: state.profiles, activeProfileId: state.activeProfileId
       }));
-      scheduleAutoFileBackup();
-      if(window.scheduleDriveAutoBackup)window.scheduleDriveAutoBackup();
-    } catch (e) { console.error('save failed', e); }
+    } catch (e) {
+      console.error('save failed', e);
+      return false;
+    }
+    try { scheduleAutoFileBackup(); } catch (e) { console.warn('Automatic file backup scheduling failed', e); }
+    try { if(window.scheduleDriveAutoBackup)window.scheduleDriveAutoBackup(); } catch (e) { console.warn('Google Drive backup scheduling failed', e); }
+    return true;
   }
 
   function findGoal(id) { return state.goals.filter(function (g) { return g.id === id; })[0]; }
@@ -1198,7 +1202,7 @@
   }
   function renderExternalPaymentForm(c, editId){
     var x=(Array.isArray(c.externalPayments)?c.externalPayments:[]).filter(function(r){return r.id===editId;})[0]||null;
-    return '<div class="form-box" id="externalPaymentForm"><div class="section-title" style="margin:0 0 2px;">'+(x?'Edit External Payment':'Add External Payment')+'</div><div class="field-pair"><div><div class="field-label">Amount</div><input id="externalAmount" type="number" min="0" value="'+(x?Number(x.amount)||'':'')+'" placeholder="50000" inputmode="decimal"></div><div><div class="field-label">Date</div><input id="externalDate" type="date" value="'+esc(x&&x.date?x.date:todayStr())+'"></div></div><div class="field-pair"><div><div class="field-label">Paid by</div><input id="externalPaidBy" value="'+esc(x?x.paidBy||'':'')+'" placeholder="Father"></div><div><div class="field-label">Note</div><input id="externalNote" value="'+esc(x?x.note||'Flat payment':'Flat payment')+'"></div></div><div class="field-label">Description (optional)</div><textarea id="externalDescription" rows="2" placeholder="Optional description">'+esc(x?x.description||'':'')+'</textarea><div class="row-gap"><button class="btn btn-gold" onclick="WBT.saveExternalPayment(\''+c.id+'\','+(x?JSON.stringify(x.id):'null')+')">✓ '+(x?'Save changes':'Save External Payment')+'</button><button class="btn btn-cancel" onclick="WBT.cancelExternalPayment()">✕ Cancel</button></div></div>';
+    return '<div class="form-box" id="externalPaymentForm"><div class="section-title" style="margin:0 0 2px;">'+(x?'Edit External Payment':'Add External Payment')+'</div><div class="field-pair"><div><div class="field-label">Amount</div><input id="externalAmount" type="number" min="0" value="'+(x?Number(x.amount)||'':'')+'" placeholder="50000" inputmode="decimal"></div><div><div class="field-label">Date</div><input id="externalDate" type="date" value="'+esc(x&&x.date?x.date:todayStr())+'"></div></div><div class="field-pair"><div><div class="field-label">Paid by</div><input id="externalPaidBy" value="'+esc(x?x.paidBy||'':'')+'" placeholder="Father"></div><div><div class="field-label">Note</div><input id="externalNote" value="'+esc(x?x.note||'Flat payment':'Flat payment')+'"></div></div><div class="field-label">Description (optional)</div><textarea id="externalDescription" rows="2" placeholder="Optional description">'+esc(x?x.description||'':'')+'</textarea><div class="row-gap"><button type="button" class="btn btn-gold" onclick="WBT.saveExternalPayment(\''+c.id+'\','+(x?JSON.stringify(x.id):'null')+')">✓ '+(x?'Save changes':'Save External Payment')+'</button><button type="button" class="btn btn-cancel" onclick="WBT.cancelExternalPayment()">✕ Cancel</button></div></div>';
   }
   function renderCommitmentDetail(){
     var c=commitmentById(state.activeCommitmentId); if(!c){state.view='commitmentsList';return renderCommitmentsList();}
@@ -2376,9 +2380,52 @@
     editCommitment:function(id){state.goalsSubtab='commitments';state.editingCommitmentId=id;state.editingExternalPaymentId=null;state.commitmentFormVisible=true;state.view='commitmentsList';render();},
     startExternalPayment:function(commitmentId,editId){var c=commitmentById(commitmentId);if(!c)return;c.externalPayments=Array.isArray(c.externalPayments)?c.externalPayments:[];state.activeCommitmentId=commitmentId;state.view='commitmentDetail';state.editingExternalPaymentId=(typeof editId==='undefined')?'__new__':editId;render();},
     cancelExternalPayment:function(){state.editingExternalPaymentId=null;render();},
-    saveExternalPayment:function(commitmentId,editId){var c=commitmentById(commitmentId);if(!c)return;var amount=Number(document.getElementById('externalAmount').value)||0,date=document.getElementById('externalDate').value||todayStr(),paidBy=(document.getElementById('externalPaidBy').value||'').trim(),note=(document.getElementById('externalNote').value||'').trim(),description=(document.getElementById('externalDescription').value||'').trim();if(amount<=0){alert('Enter a valid external payment amount.');return;}if(!paidBy){alert('Enter who paid the amount.');return;}var oldAmount=editId?Number(((c.externalPayments||[]).filter(function(x){return x.id===editId;})[0]||{}).amount)||0:0;var remaining=Math.max(0,(Number(c.totalAmount)||0)-commitmentStats(c).paid+oldAmount);if(amount>remaining){alert('External payment cannot be greater than the commitment pending amount.');return;}c.externalPayments=Array.isArray(c.externalPayments)?c.externalPayments:[];if(editId){c.externalPayments=c.externalPayments.map(function(x){return x.id===editId?Object.assign({},x,{amount:amount,date:date,paidBy:paidBy,note:note,description:description}):x;});}else{c.externalPayments.push({id:uid('extpay'),amount:amount,date:date,time:'',paidBy:paidBy,note:note,description:description});}state.editingExternalPaymentId=null;save();render();},
+    saveExternalPayment:function(commitmentId,editId){
+      try{
+        var c=commitmentById(commitmentId);
+        if(!c){alert('This commitment could not be found. Refresh the page and try again.');return;}
+        var amountEl=document.getElementById('externalAmount'),dateEl=document.getElementById('externalDate'),paidByEl=document.getElementById('externalPaidBy'),noteEl=document.getElementById('externalNote'),descriptionEl=document.getElementById('externalDescription');
+        if(!amountEl||!dateEl||!paidByEl||!noteEl||!descriptionEl){alert('The payment form is incomplete. Please close it and open Edit again.');return;}
+        var amount=Number(amountEl.value),date=dateEl.value||todayStr(),paidBy=(paidByEl.value||'').trim(),note=(noteEl.value||'').trim(),description=(descriptionEl.value||'').trim();
+        if(!isFinite(amount)||amount<=0){alert('Enter a valid external payment amount.');amountEl.focus();return;}
+        if(!paidBy){alert('Enter who paid the amount.');paidByEl.focus();return;}
+        var isEdit=editId!==null&&typeof editId!=='undefined'&&editId!=='';
+        var original=Array.isArray(c.externalPayments)?c.externalPayments:[];
+        var editIndex=isEdit?original.findIndex(function(x){return String(x.id)===String(editId);}):-1;
+        if(isEdit&&editIndex<0){alert('The original external payment could not be matched. No changes were made. Refresh the page and reopen this payment.');return;}
+        var oldAmount=editIndex>=0?(Number(original[editIndex].amount)||0):0;
+        var remaining=Math.max(0,(Number(c.totalAmount)||0)-(commitmentStats(c).paid-oldAmount));
+        if(amount>remaining){alert('External payment cannot be greater than the commitment pending amount ('+fmt(remaining)+').');amountEl.focus();return;}
+        var updated=original.slice();
+        if(editIndex>=0){updated[editIndex]=Object.assign({},updated[editIndex],{amount:amount,date:date,paidBy:paidBy,note:note,description:description});}
+        else{updated.push({id:uid('extpay'),amount:amount,date:date,time:'',paidBy:paidBy,note:note,description:description});}
+        c.externalPayments=updated;
+        if(!save()){c.externalPayments=original;alert('DMoney could not save this payment to this browser. Your existing payment was kept unchanged. Check available browser storage and try again.');return;}
+        state.editingExternalPaymentId=null;
+        render();
+      }catch(e){console.error('External payment save failed',e);alert('DMoney could not save this payment: '+(e&&e.message?e.message:'Unexpected error')+'. Your existing payment was not intentionally changed.');}
+    },
     removeExternalPayment:function(commitmentId,paymentId){var c=commitmentById(commitmentId);if(!c)return;if(!confirm('Remove this external payment? It will reduce the amount paid toward this commitment.'))return;c.externalPayments=(c.externalPayments||[]).filter(function(x){return x.id!==paymentId;});save();render();},
-    saveCommitment:function(){var name=(document.getElementById('commitmentName').value||'').trim(),total=Number(document.getElementById('commitmentTotal').value)||0,paid=Number(document.getElementById('commitmentPaid').value)||0,monthly=Number(document.getElementById('commitmentMonthly').value)||0,icon=(document.getElementById('commitmentIcon').value||'📌').trim()||'📌',notes=(document.getElementById('commitmentNotes').value||'').trim();if(!name){alert('Enter a commitment name.');return;}if(total<=0){alert('Enter a valid total amount.');return;}if(paid<0||paid>total){alert('Starting Paid Amount must be between 0 and the Total Amount.');return;}if(state.editingCommitmentId){state.commitments=state.commitments.map(function(c){return c.id===state.editingCommitmentId?Object.assign({},c,{name:name,totalAmount:total,alreadyPaid:paid,expectedMonthly:monthly,icon:icon,notes:notes}):c;});}else{state.commitments.push({id:uid('commitment'),name:name,icon:icon,totalAmount:total,alreadyPaid:paid,expectedMonthly:monthly,startDate:todayStr(),status:'active',notes:notes,externalPayments:[]});}state.commitmentFormVisible=false;state.editingCommitmentId=null;save();render();},
+    saveCommitment:function(){
+      try{
+        var name=(document.getElementById('commitmentName').value||'').trim(),total=Number(document.getElementById('commitmentTotal').value)||0,paid=Number(document.getElementById('commitmentPaid').value)||0,monthly=Number(document.getElementById('commitmentMonthly').value)||0,icon=(document.getElementById('commitmentIcon').value||'📌').trim()||'📌',notes=(document.getElementById('commitmentNotes').value||'').trim();
+        if(!name){alert('Enter a commitment name.');return;}
+        if(!isFinite(total)||total<=0){alert('Enter a valid total amount.');return;}
+        if(paid<0||paid>total){alert('Starting Paid Amount must be between 0 and the Total Amount.');return;}
+        var previous=state.commitments;
+        if(state.editingCommitmentId){
+          var found=previous.some(function(c){return c.id===state.editingCommitmentId;});
+          if(!found){alert('This commitment could not be matched. Refresh the page and reopen it.');return;}
+          state.commitments=previous.map(function(c){return c.id===state.editingCommitmentId?Object.assign({},c,{name:name,totalAmount:total,alreadyPaid:paid,expectedMonthly:monthly,icon:icon,notes:notes}):c;});
+        }else{
+          state.commitments=previous.concat([{id:uid('commitment'),name:name,icon:icon,totalAmount:total,alreadyPaid:paid,expectedMonthly:monthly,startDate:todayStr(),status:'active',notes:notes,externalPayments:[]}]);
+        }
+        if(!save()){state.commitments=previous;alert('DMoney could not save this commitment to this browser. Your existing commitment data was kept unchanged. Check available browser storage and try again.');return;}
+        state.commitmentFormVisible=false;
+        state.editingCommitmentId=null;
+        render();
+      }catch(e){console.error('Commitment save failed',e);alert('DMoney could not save this commitment: '+(e&&e.message?e.message:'Unexpected error')+'.');}
+    },
     removeCommitment:function(id){var c=commitmentById(id);if(!c)return;var linked=commitmentPayments(c).length,external=commitmentExternalPayments(c).length;if(!confirm('Remove this commitment? '+(linked?'Linked payment transactions will remain in Log, but will no longer be linked to this commitment. ':'')+(external?'External payment records will also be removed.':'')))return;state.transactions.forEach(function(t){if(t.commitmentId===id)delete t.commitmentId;});state.commitments=state.commitments.filter(function(x){return x.id!==id;});save();render();},
     setCommitmentStatus:function(id,status){var c=commitmentById(id);if(!c)return;c.status=['active','paused','completed'].indexOf(status)>=0?status:'active';save();render();},
     openGoal: function (id) { state.activeGoalId = id; state.view = 'goalDetail'; state.editingCatId = null; state.editingTransactionCategoryId = null; state.showAddCat = false; state.activeCommitmentId = null; render(); },
